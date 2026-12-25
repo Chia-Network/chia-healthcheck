@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/chia-network/go-chia-libs/pkg/config"
@@ -21,6 +23,9 @@ type Healthcheck struct {
 	client          *rpc.Client
 	chiaConfig      *config.ChiaConfig
 
+	// Optional override used by tests to simulate requesting blockchain state
+	requestBlockchainStateFn func() error
+
 	// Last time the full node was synced
 	lastSyncedTime time.Time
 
@@ -30,8 +35,24 @@ type Healthcheck struct {
 	// Time we received the last block height
 	lastHeightTime time.Time
 
+	// Latest observed full node sync mode
+	fullNodeSyncMode bool
+
+	// Last time we received a get_blockchain_state message
+	lastFullNodeSyncStateTime time.Time
+
+	// Protects all full-node height, sync state, and activity state
+	fullNodeMu sync.RWMutex
+
 	// Last full node activity
 	lastFullNodeActivity time.Time
+
+	// True while the websocket is disconnected and attempting to reconnect
+	websocketDown atomic.Bool
+
+	// Closed when the first websocket message arrives
+	firstMessage     chan struct{}
+	firstMessageOnce sync.Once
 
 	// Last time we got a successful DNS response
 	lastDNSTime time.Time
@@ -57,6 +78,7 @@ func NewHealthcheck(port uint16, logLevel log.Level) (*Healthcheck, error) {
 
 	healthcheck := &Healthcheck{
 		healthcheckPort: port,
+		firstMessage:    make(chan struct{}),
 	}
 
 	log.SetLevel(logLevel)
@@ -79,18 +101,35 @@ func NewHealthcheck(port uint16, logLevel log.Level) (*Healthcheck, error) {
 
 // OpenWebsocket sets up the RPC client and subscribes to relevant topics
 func (h *Healthcheck) OpenWebsocket() error {
-	err := h.client.Subscribe("metrics")
-	if err != nil {
-		return err
-	}
-
-	_, err = h.client.AddHandler(h.websocketReceive)
+	_, err := h.client.AddHandler(h.websocketReceive)
 	if err != nil {
 		return err
 	}
 
 	h.client.AddDisconnectHandler(h.disconnectHandler)
 	h.client.AddReconnectHandler(h.reconnectHandler)
+
+	err = h.client.Subscribe("metrics")
+	if err != nil {
+		return err
+	}
+
+	// Each request starts a listener without a lock in go-chia-libs. Wait for the
+	// first reply so one listener is running before the next request.
+	if h.firstMessage != nil {
+		select {
+		case <-h.firstMessage:
+		case <-time.After(10 * time.Second):
+			if h.client != nil {
+				_ = h.client.Close()
+			}
+			return fmt.Errorf("timed out waiting for the daemon to acknowledge the subscription")
+		}
+	}
+
+	if err := h.client.SubscribeSelf(); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -105,6 +144,7 @@ func (h *Healthcheck) StartServer() error {
 	http.HandleFunc("/full_node/readiness", h.fullNodeReadiness())
 	http.HandleFunc("/full_node/liveness", h.fullNodeLiveness())
 	http.HandleFunc("/full_node/ports", h.fullNodePorts())
+	http.HandleFunc("/full_node/syncing", h.fullNodeSyncing())
 	http.HandleFunc("/seeder", h.seederHealthcheck())
 	http.HandleFunc("/seeder/readiness", h.seederReadiness())
 	http.HandleFunc("/timelord", h.timelordHealthcheck())
@@ -116,6 +156,10 @@ func (h *Healthcheck) StartServer() error {
 }
 
 func (h *Healthcheck) websocketReceive(resp *types.WebsocketResponse, err error) {
+	if h.firstMessage != nil {
+		h.firstMessageOnce.Do(func() { close(h.firstMessage) })
+	}
+
 	if err != nil {
 		log.Errorf("Websocket received err: %s\n", err.Error())
 		return
@@ -146,15 +190,26 @@ func (h *Healthcheck) crawlerReceive(resp *types.WebsocketResponse) {}
 
 func (h *Healthcheck) disconnectHandler() {
 	log.Debug("Calling disconnect handlers")
+
+	h.websocketDown.Store(true)
+
+	h.fullNodeMu.Lock()
+	h.fullNodeSyncMode = false
+	h.lastFullNodeSyncStateTime = time.Time{}
+	h.fullNodeMu.Unlock()
+
 	// @TODO should we mark unhealthy immediately?
 }
 
 func (h *Healthcheck) reconnectHandler() {
 	log.Debug("Calling reconnect handlers")
-	err := h.client.Subscribe("metrics")
-	if err != nil {
-		log.Errorf("Error subscribing to metrics events: %s\n", err.Error())
+	if h.client != nil {
+		err := h.client.Subscribe("metrics")
+		if err != nil {
+			log.Errorf("Error subscribing to metrics events: %s\n", err.Error())
+		}
 	}
+	h.websocketDown.Store(false)
 }
 
 func returnOk(w http.ResponseWriter, r *http.Request) {
