@@ -54,7 +54,7 @@ func (h *Healthcheck) fullNodeReceive(resp *types.WebsocketResponse) {
 
 	// Edge case, but we should be sure block height is increasing.
 	// While syncing, a restored snapshot may leave us above the current peak.
-	if syncMode && blockHeight < h.lastHeight {
+	if syncMode && block.BlockchainState.Peak.IsPresent() && blockHeight < h.lastHeight {
 		h.lastHeight = blockHeight
 	}
 

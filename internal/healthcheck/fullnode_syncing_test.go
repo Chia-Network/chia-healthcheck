@@ -534,6 +534,56 @@ func TestFullNodeSyncingIgnoresMissingOrNullBlockchainState(t *testing.T) {
 	}
 }
 
+func TestFullNodeSyncingMissingPeakPreservesHeight(t *testing.T) {
+	h := setupSyncingTest(t)
+
+	h.fullNodeReceive(makeBlockchainStateResponse(t, "get_blockchain_state", 1000, true, false))
+
+	replies := []string{
+		`{"success": true, "blockchain_state": {"peak": null, "sync": {"sync_mode": true, "synced": false}}}`,
+		`{"blockchain_state": {"sync": {"sync_mode": true, "synced": false}}}`,
+	}
+
+	for _, reply := range replies {
+		h.fullNodeReceive(&types.WebsocketResponse{
+			Command: "get_blockchain_state",
+			Origin:  "chia_full_node",
+			Data:    json.RawMessage(reply),
+		})
+		if rr := callSyncingEndpoint(h); rr.Code != http.StatusOK {
+			t.Fatalf("expected 200 after reply %s, got %d", reply, rr.Code)
+		}
+
+		h.fullNodeMu.RLock()
+		height := h.lastHeight
+		syncMode := h.fullNodeSyncMode
+		h.fullNodeMu.RUnlock()
+		if !syncMode {
+			t.Fatalf("expected sync mode to remain true after reply %s", reply)
+		}
+		if height != 1000 {
+			t.Fatalf("expected height to remain 1000 after reply %s, got %d", reply, height)
+		}
+	}
+
+	// A lower present peak while syncing still resets the tracked height.
+	h.fullNodeReceive(makeBlockchainStateResponse(t, "get_blockchain_state", 500, true, false))
+
+	h.fullNodeMu.RLock()
+	height := h.lastHeight
+	syncMode := h.fullNodeSyncMode
+	h.fullNodeMu.RUnlock()
+	if !syncMode {
+		t.Fatalf("expected sync mode to remain true after lower peak")
+	}
+	if height != 500 {
+		t.Fatalf("expected height to reset to 500, got %d", height)
+	}
+	if rr := callSyncingEndpoint(h); rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 after lower peak, got %d", rr.Code)
+	}
+}
+
 func TestFullNodeSyncingValidReplyStillClearsSyncing(t *testing.T) {
 	h := setupSyncingTest(t)
 
