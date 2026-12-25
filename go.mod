@@ -3,7 +3,7 @@ module github.com/chia-network/chia-healthcheck
 go 1.24.0
 
 require (
-	github.com/chia-network/go-chia-libs v1.3.4
+	github.com/chia-network/go-chia-libs v1.5.0
 	github.com/gorilla/websocket v1.5.3
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cobra v1.10.2
