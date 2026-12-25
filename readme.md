@@ -69,6 +69,7 @@ This is the comprehensive list of endpoints currently available for Chia healthc
 * `/full_node/liveness` - Checks that the local full_node sync height is increasing.
 * `/full_node/readiness` - Checks that the local full_node is synced to the full chain.
 * `/full_node/ports` - Checks that the full_node peer and RPC ports are bound.
+* `/full_node/syncing` - Checks that the local full_node is actively syncing based on a recent get_blockchain_state update. State is refreshed by periodic get_blockchain_state requests as well as pushed updates, and is cleared when the daemon connection drops.
 * `/seeder` - Checks the local seeder and ensures the resolver responds with at least one peer IP address.
 * `/seeder/readiness` - Checks the local seeder and ensures the resolver responds.
 * `/timelord` - Checks the local timelord and ensures it is finishing proofs of time.
